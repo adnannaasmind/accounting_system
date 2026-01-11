@@ -1,0 +1,1397 @@
+================================================================================
+LARAVEL ACCOUNTING SYSTEM - COMPLETE CODE SUBMISSION
+================================================================================
+
+This file contains all the routes, controllers, models, services, middleware,
+observers, and configuration files for the accounting system.
+
+================================================================================
+1. ROUTES (routes/web.php)
+================================================================================
+
+<?php
+
+use App\Http\Controllers\AccountTransferController;
+use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\LedgerEntryController;
+use Illuminate\Support\Facades\Route;
+
+// Authentication routes
+Route::get('/login', [LoginController::class, 'showLoginForm'])->name('login');
+Route::post('/login', [LoginController::class, 'login']);
+Route::post('/logout', [LoginController::class, 'logout'])->name('logout');
+
+// Protected routes
+Route::middleware(['auth'])->group(function () {
+    Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
+
+    // Account Transfer Routes
+    Route::prefix('transfers')->name('transfers.')->group(function () {
+        Route::get('/create', [AccountTransferController::class, 'create'])->name('create');
+        Route::post('/', [AccountTransferController::class, 'store'])->name('store');
+        Route::get('/', [AccountTransferController::class, 'index'])->name('index');
+    });
+
+    // Ledger Entry Routes
+    Route::prefix('ledger')->name('ledger.')->group(function () {
+        Route::get('/', [LedgerEntryController::class, 'index'])->name('index');
+        Route::post('/{id}/reverse', [LedgerEntryController::class, 'reverse'])->name('reverse');
+    });
+});
+
+
+================================================================================
+2. BOOTSTRAP CONFIGURATION (bootstrap/app.php)
+================================================================================
+
+<?php
+
+use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Configuration\Middleware;
+
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        web: __DIR__.'/../routes/web.php',
+        commands: __DIR__.'/../routes/console.php',
+        health: '/up',
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->append(\App\Http\Middleware\SetCompanyContext::class);
+        
+        // Redirect to login if not authenticated
+        $middleware->redirectGuestsTo('/login');
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        //
+    })->create();
+
+
+================================================================================
+3. MODELS
+================================================================================
+
+--- 3.1. Company Model (app/Models/Company.php) ---
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class Company extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'name',
+        'slug',
+        'email',
+        'phone',
+        'address',
+        'is_active',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'is_active' => 'boolean',
+        ];
+    }
+
+    /**
+     * Users that belong to this company
+     */
+    public function users(): BelongsToMany
+    {
+        return $this->belongsToMany(User::class)
+            ->withPivot('role')
+            ->withTimestamps();
+    }
+
+    /**
+     * Customers for this company
+     */
+    public function customers(): HasMany
+    {
+        return $this->hasMany(Customer::class);
+    }
+
+    /**
+     * Orders for this company
+     */
+    public function orders(): HasMany
+    {
+        return $this->hasMany(Order::class);
+    }
+
+    /**
+     * Accounts for this company
+     */
+    public function accounts(): HasMany
+    {
+        return $this->hasMany(Account::class);
+    }
+
+    /**
+     * Ledger entries for this company
+     */
+    public function ledgerEntries(): HasMany
+    {
+        return $this->hasMany(LedgerEntry::class);
+    }
+
+    /**
+     * Account transfers for this company
+     */
+    public function accountTransfers(): HasMany
+    {
+        return $this->hasMany(AccountTransfer::class);
+    }
+}
+
+
+--- 3.2. User Model (app/Models/User.php) ---
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+
+class User extends Authenticatable
+{
+    use HasFactory, Notifiable;
+
+    protected $fillable = [
+        'name',
+        'email',
+        'password',
+    ];
+
+    protected $hidden = [
+        'password',
+        'remember_token',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'email_verified_at' => 'datetime',
+            'password' => 'hashed',
+        ];
+    }
+
+    /**
+     * Companies that this user belongs to
+     */
+    public function companies(): BelongsToMany
+    {
+        return $this->belongsToMany(Company::class)
+            ->withPivot('role')
+            ->withTimestamps();
+    }
+
+    /**
+     * Ledger entries created by this user
+     */
+    public function ledgerEntries(): HasMany
+    {
+        return $this->hasMany(LedgerEntry::class, 'created_by');
+    }
+
+    /**
+     * Account transfers created by this user
+     */
+    public function accountTransfers(): HasMany
+    {
+        return $this->hasMany(AccountTransfer::class, 'created_by');
+    }
+}
+
+
+--- 3.3. Account Model (app/Models/Account.php) ---
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class Account extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'company_id',
+        'code',
+        'name',
+        'type',
+        'balance',
+        'is_active',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'balance' => 'decimal:2',
+            'is_active' => 'boolean',
+        ];
+    }
+
+    /**
+     * Company that owns this account
+     */
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class);
+    }
+
+    /**
+     * Ledger entries for this account
+     */
+    public function ledgerEntries(): HasMany
+    {
+        return $this->hasMany(LedgerEntry::class);
+    }
+
+    /**
+     * Transfers from this account
+     */
+    public function transfersFrom(): HasMany
+    {
+        return $this->hasMany(AccountTransfer::class, 'from_account_id');
+    }
+
+    /**
+     * Transfers to this account
+     */
+    public function transfersTo(): HasMany
+    {
+        return $this->hasMany(AccountTransfer::class, 'to_account_id');
+    }
+}
+
+
+--- 3.4. Customer Model (app/Models/Customer.php) ---
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class Customer extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'company_id',
+        'name',
+        'email',
+        'phone',
+        'address',
+    ];
+
+    /**
+     * Company that owns this customer
+     */
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class);
+    }
+
+    /**
+     * Orders for this customer
+     */
+    public function orders(): HasMany
+    {
+        return $this->hasMany(Order::class);
+    }
+}
+
+
+--- 3.5. Order Model (app/Models/Order.php) ---
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class Order extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'company_id',
+        'customer_id',
+        'order_number',
+        'order_date',
+        'total_amount',
+        'status',
+        'notes',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'order_date' => 'date',
+            'total_amount' => 'decimal:2',
+        ];
+    }
+
+    /**
+     * Company that owns this order
+     */
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class);
+    }
+
+    /**
+     * Customer who placed this order
+     */
+    public function customer(): BelongsTo
+    {
+        return $this->belongsTo(Customer::class);
+    }
+
+    /**
+     * Items in this order
+     */
+    public function items(): HasMany
+    {
+        return $this->hasMany(OrderItem::class);
+    }
+}
+
+
+--- 3.6. OrderItem Model (app/Models/OrderItem.php) ---
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class OrderItem extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'order_id',
+        'item_name',
+        'description',
+        'quantity',
+        'unit_price',
+        'total_price',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'quantity' => 'integer',
+            'unit_price' => 'decimal:2',
+            'total_price' => 'decimal:2',
+        ];
+    }
+
+    /**
+     * Order that contains this item
+     */
+    public function order(): BelongsTo
+    {
+        return $this->belongsTo(Order::class);
+    }
+}
+
+
+--- 3.7. LedgerEntry Model (app/Models/LedgerEntry.php) ---
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\SoftDeletes;
+
+class LedgerEntry extends Model
+{
+    use HasFactory, SoftDeletes;
+
+    protected $fillable = [
+        'company_id',
+        'account_id',
+        'reversed_entry_id',
+        'transaction_type',
+        'transaction_reference',
+        'entry_type',
+        'amount',
+        'description',
+        'entry_date',
+        'created_by',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'entry_date' => 'date',
+            'amount' => 'decimal:2',
+        ];
+    }
+
+    /**
+     * Company that owns this ledger entry
+     */
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class);
+    }
+
+    /**
+     * Account for this ledger entry
+     */
+    public function account(): BelongsTo
+    {
+        return $this->belongsTo(Account::class);
+    }
+
+    /**
+     * User who created this entry
+     */
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    /**
+     * Entry that was reversed by this entry
+     */
+    public function reversedEntry(): BelongsTo
+    {
+        return $this->belongsTo(LedgerEntry::class, 'reversed_entry_id');
+    }
+
+    /**
+     * Entry that reverses this entry
+     */
+    public function reversalEntry(): HasOne
+    {
+        return $this->hasOne(LedgerEntry::class, 'reversed_entry_id');
+    }
+
+    /**
+     * Check if this entry has been reversed
+     */
+    public function isReversed(): bool
+    {
+        return $this->reversalEntry()->exists();
+    }
+
+    /**
+     * Check if this entry can be deleted (hard deletion prevention)
+     */
+    public function canBeDeleted(): bool
+    {
+        // Ledger entries should never be hard deleted
+        return false;
+    }
+}
+
+
+--- 3.8. AccountTransfer Model (app/Models/AccountTransfer.php) ---
+
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class AccountTransfer extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'company_id',
+        'from_account_id',
+        'to_account_id',
+        'debit_entry_id',
+        'credit_entry_id',
+        'amount',
+        'description',
+        'transfer_date',
+        'status',
+        'created_by',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'transfer_date' => 'date',
+            'amount' => 'decimal:2',
+        ];
+    }
+
+    /**
+     * Company that owns this transfer
+     */
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class);
+    }
+
+    /**
+     * Source account
+     */
+    public function fromAccount(): BelongsTo
+    {
+        return $this->belongsTo(Account::class, 'from_account_id');
+    }
+
+    /**
+     * Destination account
+     */
+    public function toAccount(): BelongsTo
+    {
+        return $this->belongsTo(Account::class, 'to_account_id');
+    }
+
+    /**
+     * Debit ledger entry
+     */
+    public function debitEntry(): BelongsTo
+    {
+        return $this->belongsTo(LedgerEntry::class, 'debit_entry_id');
+    }
+
+    /**
+     * Credit ledger entry
+     */
+    public function creditEntry(): BelongsTo
+    {
+        return $this->belongsTo(LedgerEntry::class, 'credit_entry_id');
+    }
+
+    /**
+     * User who created this transfer
+     */
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+}
+
+
+================================================================================
+4. CONTROLLERS
+================================================================================
+
+--- 4.1. Dashboard Controller (app/Http/Controllers/DashboardController.php) ---
+OPTIMIZED FOR 10,000+ ORDERS: Uses eager loading, pagination, caching, and indexed queries
+
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Order;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+
+class DashboardController extends Controller
+{
+    /**
+     * Display optimized dashboard with orders, customers, and items
+     * 
+     * Optimization strategies:
+     * 1. Eager loading relationships (with()) to prevent N+1 queries
+     * 2. Pagination to limit data loaded
+     * 3. Caching for frequently accessed data
+     * 4. Indexed columns for faster queries
+     * 5. Select only needed columns
+     */
+    public function index(Request $request)
+    {
+        $companyId = session('current_company_id') ?? Auth::user()->companies()->first()?->id;
+
+        if (!$companyId) {
+            return view('dashboard', [
+                'orders' => collect(),
+                'stats' => [],
+            ]);
+        }
+
+        // Cache key based on company and page
+        $page = $request->get('page', 1);
+        $cacheKey = "dashboard_orders_company_{$companyId}_page_{$page}";
+        
+        // Cache stats for 5 minutes
+        $statsCacheKey = "dashboard_stats_company_{$companyId}";
+        
+        // Get cached stats or calculate
+        $stats = Cache::remember($statsCacheKey, 300, function () use ($companyId) {
+            return $this->calculateStats($companyId);
+        });
+
+        // Get orders with eager loading and pagination
+        // Using pagination instead of loading all 10,000 orders
+        $perPage = 50; // Adjust based on needs
+        
+        $orders = Order::where('company_id', $companyId)
+            // Eager load relationships to prevent N+1 queries
+            ->with([
+                'customer:id,company_id,name,email,phone',
+                'items:id,order_id,item_name,quantity,unit_price,total_price'
+            ])
+            // Select only needed columns
+            ->select([
+                'id',
+                'company_id',
+                'customer_id',
+                'order_number',
+                'order_date',
+                'total_amount',
+                'status',
+                'created_at'
+            ])
+            // Use indexed columns for ordering
+            ->orderBy('order_date', 'desc')
+            ->orderBy('id', 'desc')
+            // Paginate to limit data loaded per page
+            ->paginate($perPage)
+            ->appends($request->query());
+
+        return view('dashboard', [
+            'orders' => $orders,
+            'stats' => $stats,
+        ]);
+    }
+
+    /**
+     * Calculate dashboard statistics with optimized queries
+     */
+    protected function calculateStats(int $companyId): array
+    {
+        // Use DB queries with aggregations instead of loading all records
+        $totalOrders = DB::table('orders')
+            ->where('company_id', $companyId)
+            ->count();
+
+        $totalRevenue = DB::table('orders')
+            ->where('company_id', $companyId)
+            ->where('status', 'completed')
+            ->sum('total_amount');
+
+        $totalCustomers = DB::table('customers')
+            ->where('company_id', $companyId)
+            ->distinct('id')
+            ->count();
+
+        $pendingOrders = DB::table('orders')
+            ->where('company_id', $companyId)
+            ->where('status', 'pending')
+            ->count();
+
+        return [
+            'total_orders' => $totalOrders,
+            'total_revenue' => $totalRevenue ?? 0,
+            'total_customers' => $totalCustomers,
+            'pending_orders' => $pendingOrders,
+        ];
+    }
+}
+
+
+--- 4.2. Account Transfer Controller (app/Http/Controllers/AccountTransferController.php) ---
+
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Account;
+use App\Services\AccountTransferService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+class AccountTransferController extends Controller
+{
+    protected AccountTransferService $transferService;
+
+    public function __construct(AccountTransferService $transferService)
+    {
+        $this->transferService = $transferService;
+    }
+
+    /**
+     * Display a listing of account transfers
+     */
+    public function index()
+    {
+        $companyId = session('current_company_id') ?? Auth::user()->companies()->first()?->id;
+
+        $transfers = \App\Models\AccountTransfer::where('company_id', $companyId)
+            ->with(['fromAccount', 'toAccount', 'debitEntry', 'creditEntry'])
+            ->orderBy('transfer_date', 'desc')
+            ->orderBy('id', 'desc')
+            ->paginate(20);
+
+        return view('transfers.index', compact('transfers'));
+    }
+
+    /**
+     * Show the form for creating a new account transfer
+     */
+    public function create()
+    {
+        $companyId = session('current_company_id') ?? Auth::user()->companies()->first()?->id;
+
+        $accounts = Account::where('company_id', $companyId)
+            ->where('is_active', true)
+            ->orderBy('code')
+            ->get();
+
+        return view('transfers.create', compact('accounts'));
+    }
+
+    /**
+     * Store a newly created account transfer
+     */
+    public function store(Request $request)
+    {
+        $validated = $request->validate([
+            'from_account_id' => 'required|exists:accounts,id',
+            'to_account_id' => 'required|exists:accounts,id|different:from_account_id',
+            'amount' => 'required|numeric|min:0.01',
+            'description' => 'nullable|string|max:500',
+            'transfer_date' => 'required|date',
+        ]);
+
+        $companyId = session('current_company_id') ?? Auth::user()->companies()->first()?->id;
+
+        try {
+            $transfer = $this->transferService->transfer(
+                $companyId,
+                $validated['from_account_id'],
+                $validated['to_account_id'],
+                $validated['amount'],
+                $validated['description'] ?? null,
+                Auth::id()
+            );
+
+            return redirect()->route('transfers.index')
+                ->with('success', 'Account transfer completed successfully.');
+        } catch (\Exception $e) {
+            return back()->withErrors(['error' => $e->getMessage()])->withInput();
+        }
+    }
+}
+
+
+--- 4.3. Ledger Entry Controller (app/Http/Controllers/LedgerEntryController.php) ---
+
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\LedgerEntry;
+use App\Services\LedgerEntryService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+class LedgerEntryController extends Controller
+{
+    protected LedgerEntryService $ledgerService;
+
+    public function __construct(LedgerEntryService $ledgerService)
+    {
+        $this->ledgerService = $ledgerService;
+    }
+
+    /**
+     * Display a listing of ledger entries
+     */
+    public function index()
+    {
+        $companyId = session('current_company_id') ?? Auth::user()->companies()->first()?->id;
+
+        $entries = LedgerEntry::where('company_id', $companyId)
+            ->with(['account', 'creator', 'reversalEntry'])
+            ->orderBy('entry_date', 'desc')
+            ->orderBy('id', 'desc')
+            ->paginate(50);
+
+        return view('ledger.index', compact('entries'));
+    }
+
+    /**
+     * Prevent hard deletion - only allow soft delete or reversal
+     */
+    public function destroy(int $id)
+    {
+        $entry = LedgerEntry::where('company_id', session('current_company_id'))
+            ->findOrFail($id);
+
+        // Prevent hard deletion - throw exception
+        abort(403, 'Ledger entries cannot be deleted. Use reversal instead.');
+    }
+
+    /**
+     * Reverse a ledger entry
+     */
+    public function reverse(Request $request, int $id)
+    {
+        $entry = LedgerEntry::where('company_id', session('current_company_id'))
+            ->findOrFail($id);
+
+        if ($entry->isReversed()) {
+            return back()->withErrors(['error' => 'This entry has already been reversed.']);
+        }
+
+        try {
+            $reversal = $this->ledgerService->reverseEntry($entry, Auth::id());
+            
+            return back()->with('success', 'Ledger entry reversed successfully.');
+        } catch (\Exception $e) {
+            return back()->withErrors(['error' => $e->getMessage()]);
+        }
+    }
+}
+
+
+--- 4.4. Login Controller (app/Http/Controllers/Auth/LoginController.php) ---
+
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+class LoginController extends Controller
+{
+    /**
+     * Show the login form
+     */
+    public function showLoginForm()
+    {
+        return view('auth.login');
+    }
+
+    /**
+     * Handle login
+     */
+    public function login(Request $request)
+    {
+        $credentials = $request->validate([
+            'email' => 'required|email',
+            'password' => 'required',
+        ]);
+
+        if (Auth::attempt($credentials, $request->filled('remember'))) {
+            $request->session()->regenerate();
+
+            // Set first company as current company
+            $user = Auth::user();
+            if ($user->companies()->exists()) {
+                session(['current_company_id' => $user->companies()->first()->id]);
+            }
+
+            return redirect()->intended('/');
+        }
+
+        return back()->withErrors([
+            'email' => 'The provided credentials do not match our records.',
+        ])->onlyInput('email');
+    }
+
+    /**
+     * Handle logout
+     */
+    public function logout(Request $request)
+    {
+        Auth::logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+
+        return redirect('/login');
+    }
+}
+
+
+================================================================================
+5. SERVICES (Business Logic)
+================================================================================
+
+--- 5.1. Account Transfer Service (app/Services/AccountTransferService.php) ---
+IMPLEMENTS DATABASE TRANSACTIONS: Both debit and credit succeed or fail together
+
+<?php
+
+namespace App\Services;
+
+use App\Models\Account;
+use App\Models\AccountTransfer;
+use App\Models\LedgerEntry;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Exception;
+
+class AccountTransferService
+{
+    /**
+     * Transfer money between two accounts with database transaction
+     * Both debit and credit must succeed or fail together
+     *
+     * @param int $companyId
+     * @param int $fromAccountId
+     * @param int $toAccountId
+     * @param float $amount
+     * @param string|null $description
+     * @param int|null $userId
+     * @return AccountTransfer
+     * @throws Exception
+     */
+    public function transfer(
+        int $companyId,
+        int $fromAccountId,
+        int $toAccountId,
+        float $amount,
+        ?string $description = null,
+        ?int $userId = null
+    ): AccountTransfer {
+        if ($amount <= 0) {
+            throw new Exception('Transfer amount must be greater than zero.');
+        }
+
+        if ($fromAccountId === $toAccountId) {
+            throw new Exception('Source and destination accounts cannot be the same.');
+        }
+
+        // Start database transaction
+        DB::beginTransaction();
+
+        try {
+            // Lock both accounts to prevent concurrent modifications
+            $fromAccount = Account::where('company_id', $companyId)
+                ->where('id', $fromAccountId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $toAccount = Account::where('company_id', $companyId)
+                ->where('id', $toAccountId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            // Check if accounts are active
+            if (!$fromAccount->is_active) {
+                throw new Exception('Source account is not active.');
+            }
+
+            if (!$toAccount->is_active) {
+                throw new Exception('Destination account is not active.');
+            }
+
+            // Check if source account has sufficient balance (for asset accounts)
+            if ($fromAccount->type === 'asset' && $fromAccount->balance < $amount) {
+                throw new Exception('Insufficient balance in source account.');
+            }
+
+            // Create transfer record
+            $transfer = AccountTransfer::create([
+                'company_id' => $companyId,
+                'from_account_id' => $fromAccountId,
+                'to_account_id' => $toAccountId,
+                'amount' => $amount,
+                'description' => $description,
+                'transfer_date' => now(),
+                'status' => 'pending',
+                'created_by' => $userId,
+            ]);
+
+            // Create debit entry (from account)
+            $debitEntry = LedgerEntry::create([
+                'company_id' => $companyId,
+                'account_id' => $fromAccountId,
+                'transaction_type' => 'transfer',
+                'transaction_reference' => 'TRANSFER-' . $transfer->id,
+                'entry_type' => 'debit',
+                'amount' => $amount,
+                'description' => $description ?? "Transfer to {$toAccount->name}",
+                'entry_date' => now(),
+                'created_by' => $userId,
+            ]);
+
+            // Create credit entry (to account)
+            $creditEntry = LedgerEntry::create([
+                'company_id' => $companyId,
+                'account_id' => $toAccountId,
+                'transaction_type' => 'transfer',
+                'transaction_reference' => 'TRANSFER-' . $transfer->id,
+                'entry_type' => 'credit',
+                'amount' => $amount,
+                'description' => $description ?? "Transfer from {$fromAccount->name}",
+                'entry_date' => now(),
+                'created_by' => $userId,
+            ]);
+
+            // Update account balances based on account type and entry type
+            $this->updateAccountBalance($fromAccount, 'debit', $amount);
+            $this->updateAccountBalance($toAccount, 'credit', $amount);
+
+            // Save account balances
+            $fromAccount->save();
+            $toAccount->save();
+
+            // Update transfer with ledger entry IDs and mark as completed
+            $transfer->update([
+                'debit_entry_id' => $debitEntry->id,
+                'credit_entry_id' => $creditEntry->id,
+                'status' => 'completed',
+            ]);
+
+            // Commit transaction - both debit and credit succeed together
+            DB::commit();
+
+            Log::info('Account transfer completed', [
+                'transfer_id' => $transfer->id,
+                'from_account' => $fromAccount->name,
+                'to_account' => $toAccount->name,
+                'amount' => $amount,
+            ]);
+
+            return $transfer;
+
+        } catch (Exception $e) {
+            // Rollback transaction on any error - both debit and credit fail together
+            DB::rollBack();
+
+            Log::error('Account transfer failed', [
+                'error' => $e->getMessage(),
+                'from_account_id' => $fromAccountId,
+                'to_account_id' => $toAccountId,
+                'amount' => $amount,
+            ]);
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Update account balance based on entry type and account type
+     */
+    protected function updateAccountBalance(Account $account, string $entryType, float $amount): void
+    {
+        // For asset and expense accounts: debit increases, credit decreases
+        // For liability, equity, and revenue accounts: debit decreases, credit increases
+
+        if (in_array($account->type, ['asset', 'expense'])) {
+            if ($entryType === 'debit') {
+                $account->balance += $amount;
+            } else {
+                $account->balance -= $amount;
+            }
+        } else {
+            // liability, equity, revenue
+            if ($entryType === 'credit') {
+                $account->balance += $amount;
+            } else {
+                $account->balance -= $amount;
+            }
+        }
+    }
+}
+
+
+--- 5.2. Ledger Entry Service (app/Services/LedgerEntryService.php) ---
+HANDLES REVERSAL OF LEDGER ENTRIES
+
+<?php
+
+namespace App\Services;
+
+use App\Models\Account;
+use App\Models\LedgerEntry;
+use Illuminate\Support\Facades\DB;
+use Exception;
+
+class LedgerEntryService
+{
+    /**
+     * Reverse a ledger entry by creating an opposite entry
+     *
+     * @param LedgerEntry $entry
+     * @param int|null $userId
+     * @return LedgerEntry
+     * @throws Exception
+     */
+    public function reverseEntry(LedgerEntry $entry, ?int $userId = null): LedgerEntry
+    {
+        DB::beginTransaction();
+
+        try {
+            // Get the account and lock it
+            $account = Account::where('id', $entry->account_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            // Determine the opposite entry type
+            $oppositeEntryType = $entry->entry_type === 'debit' ? 'credit' : 'debit';
+
+            // Create reversal entry
+            $reversalEntry = LedgerEntry::create([
+                'company_id' => $entry->company_id,
+                'account_id' => $entry->account_id,
+                'reversed_entry_id' => $entry->id,
+                'transaction_type' => 'reversal',
+                'transaction_reference' => $entry->transaction_reference,
+                'entry_type' => $oppositeEntryType,
+                'amount' => $entry->amount,
+                'description' => 'Reversal of: ' . ($entry->description ?? 'Entry #' . $entry->id),
+                'entry_date' => now(),
+                'created_by' => $userId,
+            ]);
+
+            // Update account balance (reverse the original entry)
+            $this->updateAccountBalanceForReversal($account, $oppositeEntryType, $entry->amount);
+            $account->save();
+
+            // Soft delete the original entry
+            $entry->delete();
+
+            DB::commit();
+
+            return $reversalEntry;
+
+        } catch (Exception $e) {
+            DB::rollBack();
+            throw $e;
+        }
+    }
+
+    /**
+     * Update account balance for reversal
+     */
+    protected function updateAccountBalanceForReversal(Account $account, string $entryType, float $amount): void
+    {
+        // Same logic as AccountTransferService
+        if (in_array($account->type, ['asset', 'expense'])) {
+            if ($entryType === 'debit') {
+                $account->balance += $amount;
+            } else {
+                $account->balance -= $amount;
+            }
+        } else {
+            // liability, equity, revenue
+            if ($entryType === 'credit') {
+                $account->balance += $amount;
+            } else {
+                $account->balance -= $amount;
+            }
+        }
+    }
+}
+
+
+================================================================================
+6. MIDDLEWARE
+================================================================================
+
+--- 6.1. Set Company Context Middleware (app/Http/Middleware/SetCompanyContext.php) ---
+MULTI-TENANT ARCHITECTURE: Sets company context for data isolation
+
+<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Symfony\Component\HttpFoundation\Response;
+
+class SetCompanyContext
+{
+    /**
+     * Handle an incoming request.
+     *
+     * @param  \Closure(\Illuminate\Http\Request): (\Symfony\Component\HttpFoundation\Response)  $next
+     */
+    public function handle(Request $request, Closure $next): Response
+    {
+        if (Auth::check()) {
+            // Get user's first company or from session
+            $user = Auth::user();
+            $companyId = session('current_company_id');
+
+            if (!$companyId && $user->companies()->exists()) {
+                $company = $user->companies()->first();
+                session(['current_company_id' => $company->id]);
+            }
+        }
+
+        return $next($request);
+    }
+}
+
+
+================================================================================
+7. OBSERVERS
+================================================================================
+
+--- 7.1. Ledger Entry Observer (app/Observers/LedgerEntryObserver.php) ---
+PREVENTS HARD DELETION: Enforces soft deletes only, prevents permanent deletion
+
+<?php
+
+namespace App\Observers;
+
+use App\Models\LedgerEntry;
+
+class LedgerEntryObserver
+{
+    /**
+     * Handle the LedgerEntry "deleting" event - prevent hard deletion
+     */
+    public function deleting(LedgerEntry $ledgerEntry): bool
+    {
+        // If trying to force delete (hard delete), prevent it
+        if ($ledgerEntry->isForceDeleting()) {
+            abort(403, 'Ledger entries cannot be permanently deleted. Use reversal instead.');
+        }
+
+        // Allow soft delete
+        return true;
+    }
+
+    /**
+     * Handle the LedgerEntry "restoring" event
+     */
+    public function restoring(LedgerEntry $ledgerEntry): void
+    {
+        // Check if this entry has been reversed
+        if ($ledgerEntry->isReversed()) {
+            abort(403, 'Cannot restore a ledger entry that has been reversed.');
+        }
+    }
+}
+
+
+================================================================================
+8. SERVICE PROVIDER
+================================================================================
+
+--- 8.1. App Service Provider (app/Providers/AppServiceProvider.php) ---
+REGISTERS OBSERVER: Prevents hard deletion of ledger entries
+
+<?php
+
+namespace App\Providers;
+
+use App\Models\LedgerEntry;
+use App\Observers\LedgerEntryObserver;
+use Illuminate\Support\ServiceProvider;
+
+class AppServiceProvider extends ServiceProvider
+{
+    /**
+     * Register any application services.
+     */
+    public function register(): void
+    {
+        //
+    }
+
+    /**
+     * Bootstrap any application services.
+     */
+    public function boot(): void
+    {
+        // Register observer to prevent hard deletion of ledger entries
+        LedgerEntry::observe(LedgerEntryObserver::class);
+    }
+}
+
+
+================================================================================
+SUMMARY OF KEY FEATURES
+================================================================================
+
+1. OPTIMIZED DASHBOARD (10,000+ Orders)
+   - Eager loading to prevent N+1 queries
+   - Pagination (50 orders per page)
+   - Caching (5 minutes for stats)
+   - Indexed database queries
+   - Selective column fetching
+   Location: DashboardController.php
+
+2. DATABASE TRANSACTIONS (Account Transfers)
+   - DB::beginTransaction() / DB::commit() / DB::rollBack()
+   - Both debit and credit succeed or fail together
+   - Row locking with lockForUpdate()
+   - Atomic operations
+   Location: AccountTransferService.php
+
+3. LEDGER ENTRY PROTECTION (Soft Deletes Only)
+   - Observer pattern prevents hard deletion
+   - Reversal mechanism creates opposite entries
+   - Complete audit trail maintained
+   - SoftDeletes trait enabled
+   Location: LedgerEntryObserver.php, LedgerEntryService.php, LedgerEntry.php
+
+4. MULTI-TENANT ARCHITECTURE (Data Isolation)
+   - Company-based data isolation
+   - Company-user relationships
+   - Context middleware
+   - Indexed company_id columns
+   Location: SetCompanyContext.php middleware, all models with company_id
+
+================================================================================
+DATABASE MIGRATIONS NEEDED
+================================================================================
+
+The following migrations are required:
+1. companies (id, name, slug, email, phone, address, is_active)
+2. company_user (company_id, user_id, role)
+3. accounts (id, company_id, code, name, type, balance, is_active)
+4. customers (id, company_id, name, email, phone, address)
+5. orders (id, company_id, customer_id, order_number, order_date, total_amount, status)
+6. order_items (id, order_id, item_name, quantity, unit_price, total_price)
+7. ledger_entries (id, company_id, account_id, reversed_entry_id, transaction_type, 
+   entry_type, amount, entry_date, deleted_at) - with soft deletes
+8. account_transfers (id, company_id, from_account_id, to_account_id, 
+   debit_entry_id, credit_entry_id, amount, transfer_date, status)
+
+All tables should have:
+- Foreign key constraints
+- Indexes on company_id and frequently queried columns
+- Timestamps (created_at, updated_at)
+
+================================================================================
+END OF CODE SUBMISSION
+================================================================================
